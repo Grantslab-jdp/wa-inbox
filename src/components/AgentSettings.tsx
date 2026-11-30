@@ -1,4 +1,5 @@
 "use client";
+import PushToggle from "./PushToggle";
 import Link from "next/link";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/browser";
@@ -16,6 +17,10 @@ export default function AgentSettings({ numbers }: { numbers: WaNumber[] }) {
         </div>
       </header>
       <main className="px-4 py-4 space-y-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+        <section className="space-y-3">
+          <h2 className="font-medium">Notifications on this device</h2>
+          <PushToggle variant="settings" />
+        </section>
         <p className="text-sm text-muted">
           The agent drafts a reply for you to send, edit or dismiss. It never sends anything itself. It reads the chat,
           your notes and labels, website orders, live stock and retail prices, and the house rules below.

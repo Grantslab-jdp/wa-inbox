@@ -19,17 +19,29 @@ export async function getVapid(db: SupabaseClient): Promise<Vapid> {
   return keys;
 }
 
-export async function pushToAll(db: SupabaseClient, payload: { title: string; body: string; url: string; tag?: string }) {
-  const { data: subs } = await db.from("wa_push_subscriptions").select("endpoint, subscription");
-  if (!subs?.length) return;
+type Sub = { endpoint: string; subscription: unknown };
+type Payload = { title: string; body: string; url: string; tag?: string };
+
+/** Send to the given subscriptions; drops ones the push service says are gone. Returns how many were accepted. */
+export async function pushTo(db: SupabaseClient, subs: Sub[], payload: Payload) {
+  if (!subs.length) return 0;
   const vapid = await getVapid(db);
   webpush.setVapidDetails("mailto:sales@moissanite.co.za", vapid.publicKey, vapid.privateKey);
-  await Promise.all(subs.map(async (s) => {
+  const results = await Promise.all(subs.map(async (s) => {
     try {
-      await webpush.sendNotification(s.subscription, JSON.stringify(payload), { TTL: 3600 });
+      await webpush.sendNotification(s.subscription as webpush.PushSubscription, JSON.stringify(payload), { TTL: 3600, urgency: "high" });
+      return true;
     } catch (e) {
       const code = (e as { statusCode?: number }).statusCode;
+      console.error("push failed", code, s.endpoint.slice(0, 60), (e as Error).message);
       if (code === 404 || code === 410) await db.from("wa_push_subscriptions").delete().eq("endpoint", s.endpoint);
+      return false;
     }
   }));
+  return results.filter(Boolean).length;
+}
+
+export async function pushToAll(db: SupabaseClient, payload: Payload) {
+  const { data: subs } = await db.from("wa_push_subscriptions").select("endpoint, subscription");
+  return pushTo(db, subs ?? [], payload);
 }
