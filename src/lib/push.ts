@@ -33,7 +33,7 @@ export async function pushTo(db: SupabaseClient, subs: Sub[], payload: Payload) 
   webpush.setVapidDetails("mailto:sales@moissanite.co.za", vapid.publicKey, vapid.privateKey);
   const results = await Promise.all(subs.map(async (s) => {
     try {
-      await webpush.sendNotification(s.subscription as webpush.PushSubscription, JSON.stringify(payload), { TTL: 3600, urgency: "high" });
+      await webpush.sendNotification(s.subscription as webpushNs.PushSubscription, JSON.stringify(payload), { TTL: 3600, urgency: "high" });
       return true;
     } catch (e) {
       const code = (e as { statusCode?: number }).statusCode;
