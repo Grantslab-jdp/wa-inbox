@@ -13,8 +13,9 @@ export async function getVapid(db: SupabaseClient): Promise<Vapid> {
   const { error } = await db.from("wa_config").insert({ key: "vapid", value: keys });
   if (error) {
     // Another request created it first; use that one.
-    const again = await db.from("wa_config").select("value").eq("key", "vapid").single();
-    return again.data!.value as Vapid;
+    const again = await db.from("wa_config").select("value").eq("key", "vapid").maybeSingle();
+    if (!again.data) throw new Error(`Could not store push keys: ${error.message}`);
+    return again.data.value as Vapid;
   }
   return keys;
 }
