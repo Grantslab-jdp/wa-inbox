@@ -19,7 +19,10 @@ export async function middleware(req: NextRequest) {
       },
     },
   );
-  const { data: { user } } = await sb.auth.getUser();
+  // getClaims checks the session token locally when the project uses signing keys, so most
+  // page loads skip a round trip to Supabase Auth (it falls back to the Auth server otherwise).
+  const { data } = await sb.auth.getClaims();
+  const user = data?.claims?.sub ? data.claims : null;
   const path = req.nextUrl.pathname;
   if (!user && path !== "/login") {
     const url = req.nextUrl.clone();
