@@ -1,5 +1,8 @@
 import "server-only";
-import webpush from "web-push";
+import * as webpushNs from "web-push";
+
+// web-push is CommonJS; depending on bundling the API is on the namespace or on .default.
+const webpush = ((webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs) as typeof webpushNs;
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 type Vapid = { publicKey: string; privateKey: string };
