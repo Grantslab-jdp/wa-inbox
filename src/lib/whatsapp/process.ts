@@ -116,9 +116,12 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
         if (newId && m.referral) {
           const { data: row } = await db.from("wa_messages").select("conversation_id").eq("id", newId).single();
           if (row) {
+            // Only move forward: webhooks can arrive out of order, so keep the newest ad.
+            const at = new Date(Number(m.timestamp) * 1000).toISOString();
             const { error: e2 } = await db.from("wa_conversations")
-              .update({ source: m.referral, source_at: new Date(Number(m.timestamp) * 1000).toISOString() })
-              .eq("id", row.conversation_id);
+              .update({ source: m.referral, source_at: at })
+              .eq("id", row.conversation_id)
+              .or(`source_at.is.null,source_at.lte.${at}`);
             if (e2) errors.push(`referral ${m.id}: ${e2.message}`);
           }
         }
