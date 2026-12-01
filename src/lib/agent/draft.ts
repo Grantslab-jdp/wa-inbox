@@ -64,6 +64,13 @@ function digits(phone: string | null) {
   return (phone ?? "").replace(/\D/g, "").replace(/^0/, "27");
 }
 
+// Meta's referral object, present when the chat started from a click-to-WhatsApp ad or post.
+function adContext(src: { source_type?: string; headline?: string; body?: string; media_type?: string } | null) {
+  if (!src) return "not from an ad (or not known)";
+  const what = src.source_type === "ad" ? "they tapped our ad" : `they tapped our ${src.source_type ?? "post"}`;
+  return `${what}${src.headline ? `, headline "${src.headline}"` : ""}${src.body ? `, ad text "${src.body}"` : ""}${src.media_type ? ` (${src.media_type})` : ""}. A message like "Can I get more info on this?" refers to this ad, so answer about what the ad shows.`;
+}
+
 export type DraftResult =
   | { ok: true; draftId: string; skipped?: false }
   | { ok: false; skipped: true; reason: string }
@@ -81,7 +88,7 @@ export async function createDraft(
   if (!process.env.ANTHROPIC_API_KEY) return { ok: false, skipped: true, reason: "ANTHROPIC_API_KEY is not set" };
 
   const { data: conv } = await db.from("wa_conversations")
-    .select("id, phone_number_id, wa_id, contact_name, notes, labels").eq("id", conversationId).single();
+    .select("id, phone_number_id, wa_id, contact_name, notes, labels, source").eq("id", conversationId).single();
   if (!conv) return { ok: false, error: "Conversation not found" };
 
   const [{ data: number }, { data: msgsDesc }, { data: stock }, { data: orders }, { data: members }] = await Promise.all([
@@ -134,6 +141,7 @@ export async function createDraft(
   const user = `Contact: ${conv.contact_name ?? "unknown name"} (+${conv.wa_id})
 Labels: ${(conv.labels ?? []).join(", ") || "none"}
 Our notes on them: ${conv.notes?.trim() || "none"}
+How they found us: ${adContext(conv.source)}
 Website orders:
 ${ordersText}
 

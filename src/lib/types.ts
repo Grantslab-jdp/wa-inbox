@@ -14,6 +14,14 @@ export type Conversation = {
   notes: string | null;
   labels: string[];
   assigned_to: string | null;
+  source?: AdSource | null;
+  source_at?: string | null;
+};
+
+// Meta's referral object: set when the chat started from a click-to-WhatsApp ad or post.
+export type AdSource = {
+  source_type?: string; source_id?: string; source_url?: string; headline?: string; body?: string;
+  media_type?: string; image_url?: string; video_url?: string; thumbnail_url?: string;
 };
 
 export type Member = { email: string; display_name: string | null };

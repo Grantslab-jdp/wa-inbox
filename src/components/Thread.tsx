@@ -7,6 +7,7 @@ import { windowClosesAt } from "@/lib/window";
 import type { Conversation, Draft, Member, Message, WaNumber } from "@/lib/types";
 import DraftCard from "./DraftCard";
 import ContactPanel from "./ContactPanel";
+import { AdSourceCard } from "./AdSource";
 import { labelColour } from "@/lib/labels";
 import { Avatar } from "./Inbox";
 import MessageBubble from "./MessageBubble";
@@ -163,6 +164,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
           </button>
           <button onClick={() => setShowContact(true)} className="shrink-0 px-3 text-sm text-muted">Details</button>
         </div>
+        {conv.source && <AdSourceCard source={conv.source} />}
         {conv.labels.length > 0 && (
           <div className="flex gap-1.5 px-4 pt-1 overflow-x-auto">
             {conv.labels.map((l) => (
