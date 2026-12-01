@@ -22,6 +22,12 @@ type WaMessage = {
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
   location?: { latitude: number; longitude: number; name?: string; address?: string };
   reaction?: { emoji?: string };
+  referral?: AdReferral;
+};
+// Sent on the first message of a chat that started from a click-to-WhatsApp ad (or a post).
+export type AdReferral = {
+  source_type?: string; source_id?: string; source_url?: string; headline?: string; body?: string;
+  media_type?: string; image_url?: string; video_url?: string; thumbnail_url?: string; ctwa_clid?: string;
 };
 type WaStatus = { id: string; status: string; errors?: unknown[] };
 type WaValue = {
@@ -106,6 +112,18 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
         if (newId && media) {
           try { await downloadMedia(db, phoneNumberId, m.id, media); }
           catch (e) { errors.push(`media ${m.id}: ${(e as Error).message}`); }
+        }
+        if (newId && m.referral) {
+          const { data: row } = await db.from("wa_messages").select("conversation_id").eq("id", newId).single();
+          if (row) {
+            // Only move forward: webhooks can arrive out of order, so keep the newest ad.
+            const at = new Date(Number(m.timestamp) * 1000).toISOString();
+            const { error: e2 } = await db.from("wa_conversations")
+              .update({ source: m.referral, source_at: at })
+              .eq("id", row.conversation_id)
+              .or(`source_at.is.null,source_at.lte.${at}`);
+            if (e2) errors.push(`referral ${m.id}: ${e2.message}`);
+          }
         }
         if (newId) {
           try {

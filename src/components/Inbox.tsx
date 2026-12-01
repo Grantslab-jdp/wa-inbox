@@ -67,7 +67,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
     if (filter === "mine" && c.assigned_to !== me) return false;
     if (filter === "unassigned" && c.assigned_to) return false;
     if (!needle) return true;
-    return [c.contact_name, c.last_message_preview, c.notes, ...(c.labels ?? [])].some((v) => v?.toLowerCase().includes(needle))
+    return [c.contact_name, c.last_message_preview, c.notes, c.source?.headline, ...(c.labels ?? [])].some((v) => v?.toLowerCase().includes(needle))
       || (digits.length >= 3 && c.wa_id.includes(digits.replace(/^0/, "")));
   });
   const initialsOf = (email: string) => (members.find((m) => m.email === email)?.display_name ?? email)[0].toUpperCase();
@@ -139,6 +139,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
                             {initialsOf(c.assigned_to)}
                           </span>
                         )}
+                        {c.source?.source_type === "ad" && <span title={c.source.headline ? `From the ad: ${c.source.headline}` : "From an ad"} className="text-[10px] uppercase tracking-wide text-accent border border-accent/60 rounded px-1">ad</span>}
                         {c.handover_requested && <span className="text-[10px] uppercase tracking-wide text-warn border border-warn/60 rounded px-1">needs you</span>}
                         {!open && <span className="text-[10px] uppercase tracking-wide text-muted border border-line rounded px-1">closed</span>}
                         {c.unread_count > 0 && (
