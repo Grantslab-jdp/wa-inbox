@@ -12,8 +12,15 @@ function useSignedUrl(path: string | null) {
   return url;
 }
 
-function Ticks({ status }: { status: string | null }) {
-  if (status === "failed") return <span className="text-danger">!</span>;
+function Ticks({ status, local }: { status: string | null; local?: Message["local"] }) {
+  if (local === "sending") {
+    return (
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="text-muted" aria-label="Sending">
+        <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+      </svg>
+    );
+  }
+  if (status === "failed" || local === "failed") return <span className="text-danger" aria-label="Not sent">!</span>;
   const read = status === "read";
   const double = status === "delivered" || read;
   return (
@@ -23,7 +30,9 @@ function Ticks({ status }: { status: string | null }) {
   );
 }
 
-export default function MessageBubble({ m, me, time }: { m: Message; me: string; time: string }) {
+export default function MessageBubble({ m, me, time, onRetry, onDiscard }: {
+  m: Message; me: string; time: string; onRetry?: (m: Message) => void; onDiscard?: (m: Message) => void;
+}) {
   const out = m.direction === "out";
   const url = useSignedUrl(m.media_path);
   const mime = m.media_mime ?? "";
@@ -66,9 +75,18 @@ export default function MessageBubble({ m, me, time }: { m: Message; me: string;
 
         <div className="flex items-center justify-end gap-1 text-[11px] text-muted mt-0.5">
           <span>{time}</span>
-          {out && <Ticks status={m.status} />}
+          {out && <Ticks status={m.status} local={m.local} />}
         </div>
         {errText && <div className="text-[11px] text-danger mt-1">{errText}</div>}
+        {m.local === "failed" && (
+          <div className="mt-1.5 space-y-1.5">
+            <div className="text-[11px] text-danger">Not sent. {m.local_error}</div>
+            <div className="flex gap-2 justify-end">
+              {onDiscard && <button onClick={() => onDiscard(m)} className="px-3 h-8 rounded-full text-xs bg-black/20 text-muted">Remove</button>}
+              {onRetry && <button onClick={() => onRetry(m)} className="px-3 h-8 rounded-full text-xs bg-accent text-accent-ink font-medium">Retry</button>}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

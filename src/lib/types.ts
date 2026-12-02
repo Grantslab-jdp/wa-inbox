@@ -40,6 +40,11 @@ export type Message = {
   error: unknown;
   sent_by_email: string | null;
   sent_at: string;
+  /** Id the browser gave an outgoing message before sending; matches the optimistic bubble to the saved row. */
+  client_id?: string | null;
+  /** Only on optimistic bubbles that haven't been saved yet. */
+  local?: "sending" | "failed";
+  local_error?: string;
 };
 
 export type Draft = {

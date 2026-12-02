@@ -1,11 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/browser";
+import type { Message } from "@/lib/types";
 
 // Preview a chosen file, add a caption, upload to storage and send through WhatsApp.
 export default function AttachSheet({ file, conversationId, pnid, onDone, onClose }: {
-  file: File; conversationId: string; pnid: string; onDone: () => void; onClose: () => void;
+  file: File; conversationId: string; pnid: string; onDone: (m?: Message) => void; onClose: () => void;
 }) {
+  // One storage path per picked file: a retry reuses it, and the server treats it as the idempotency key.
+  const path = useRef<string | null>(null);
+  const inFlight = useRef(false);
   const [caption, setCaption] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,21 +25,25 @@ export default function AttachSheet({ file, conversationId, pnid, onDone, onClos
   }, [file, isImage, isVideo]);
 
   async function send() {
+    if (inFlight.current) return; // a second tap before the button disables
+    inFlight.current = true;
     setBusy(true); setError(null);
     try {
       const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "bin";
-      const path = `out/${pnid}/${crypto.randomUUID()}.${ext}`;
+      const fresh = !path.current;
+      if (!path.current) path.current = `out/${pnid}/${crypto.randomUUID()}.${ext}`;
       const { error: upErr } = await supabaseBrowser().storage.from("wa-media")
-        .upload(path, file, { contentType: file.type || "application/octet-stream" });
-      if (upErr) throw new Error(upErr.message);
+        .upload(path.current, file, { contentType: file.type || "application/octet-stream" });
+      // On a retry the file may already be there from the first try; that's fine.
+      if (upErr && (fresh || !/exist|duplicate/i.test(upErr.message))) throw new Error(upErr.message);
       const r = await fetch("/api/send-media", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ conversationId, path, filename: file.name, caption: caption.trim() || undefined }),
+        body: JSON.stringify({ conversationId, path: path.current, filename: file.name, caption: caption.trim() || undefined }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Send failed");
-      onDone();
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+      onDone(j.message as Message | undefined);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); inFlight.current = false; }
   }
 
   const mb = (file.size / 1024 / 1024).toFixed(1);

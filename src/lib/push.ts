@@ -9,7 +9,16 @@ type Vapid = { publicKey: string; privateKey: string };
 
 // The VAPID key pair is generated once and kept server-side in wa_config (service role only),
 // so there is no extra secret to copy into Vercel.
+let cached: Vapid | null = null; // kept for the life of the function instance: one less query per push
+
 export async function getVapid(db: SupabaseClient): Promise<Vapid> {
+  if (cached) return cached;
+  const keys = await loadVapid(db);
+  cached = keys;
+  return keys;
+}
+
+async function loadVapid(db: SupabaseClient): Promise<Vapid> {
   const { data } = await db.from("wa_config").select("value").eq("key", "vapid").maybeSingle();
   if (data?.value) return data.value as Vapid;
   const keys = webpush.generateVAPIDKeys();

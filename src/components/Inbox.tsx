@@ -1,7 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { supabaseBrowser, realtimeAuth } from "@/lib/supabase/browser";
+import { supabaseBrowser } from "@/lib/supabase/browser";
+import { useLive, LiveNotice } from "@/lib/live";
 import { displayName, listTime } from "@/lib/format";
 import { windowOpen } from "@/lib/window";
 import type { Conversation, Member, WaNumber } from "@/lib/types";
@@ -31,26 +32,20 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
   }, []);
 
   // Live updates: any change to a conversation row (new message, unread reset) re-sorts the list.
-  useEffect(() => {
-    const sb = supabaseBrowser();
-    const ch = sb.channel("inbox")
-      .on("postgres_changes", { event: "*", schema: "public", table: "wa_conversations" }, (p) => {
-        const row = p.new as Conversation;
-        if (!row?.id) return;
-        setConvs((prev) => [row, ...prev.filter((c) => c.id !== row.id)]
-          .sort((a, b) => (b.last_message_at ?? "").localeCompare(a.last_message_at ?? "")));
-      })
-      ;
-    realtimeAuth(sb).then(() => ch.subscribe((status, err) => { if (status !== "SUBSCRIBED") console.warn("realtime", status, err); }));
-    // Catch up after the app returns from the background.
-    const onVis = async () => {
-      if (document.visibilityState !== "visible") return;
-      const { data } = await sb.from("wa_conversations").select("*").order("last_message_at", { ascending: false, nullsFirst: false }).limit(500);
+  // useLive also re-fetches the list on every reconnect and every 30s, so it can't quietly go stale
+  // (including when you come back to it from a chat, where the browser may show a cached copy).
+  const live = useLive("inbox",
+    (ch) => ch.on("postgres_changes", { event: "*", schema: "public", table: "wa_conversations" }, (p) => {
+      const row = p.new as Conversation;
+      if (!row?.id) return;
+      setConvs((prev) => [row, ...prev.filter((c) => c.id !== row.id)]
+        .sort((a, b) => (b.last_message_at ?? "").localeCompare(a.last_message_at ?? "")));
+    }),
+    async () => {
+      const { data } = await supabaseBrowser().from("wa_conversations").select("*")
+        .order("last_message_at", { ascending: false, nullsFirst: false }).limit(500);
       if (data) setConvs(data as Conversation[]);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => { sb.removeChannel(ch); document.removeEventListener("visibilitychange", onVis); };
-  }, []);
+    });
 
   const unreadBy = useMemo(() => {
     const m = new Map<string, number>();
@@ -84,6 +79,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
             <SignOut />
           </div>
         </div>
+        <LiveNotice status={live} />
         <PushToggle />
         {numbers.length > 1 && (
           <nav className="flex gap-1 px-2 pb-2 overflow-x-auto">
