@@ -35,6 +35,16 @@ export default function Thread({ conversation, number, initial, me, members, ini
   const fileInput = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(() => Date.now());
   const bottom = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  // Grow the message box with its text (field-sizing isn't in iOS Safari), up to the CSS max-height.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [text, expanded]);
 
   const closesAt = windowClosesAt(conv.last_inbound_at);
   const open = closesAt !== null && now < closesAt;
@@ -116,7 +126,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
   async function sendText(e?: React.FormEvent) {
     e?.preventDefault();
     if (!text.trim() || !open) return;
-    if (await send({ text, draftId: editingDraft.current })) { setText(""); editingDraft.current = null; setDraft(null); }
+    if (await send({ text, draftId: editingDraft.current })) { setText(""); editingDraft.current = null; setDraft(null); setExpanded(false); }
   }
 
   async function requestDraft() {
@@ -201,33 +211,44 @@ export default function Thread({ conversation, number, initial, me, members, ini
         {open && (
           <DraftCard draft={draft} drafting={drafting} sending={sending}
             onSend={async () => { if (draft?.body && (await send({ text: draft.body, draftId: draft.id }))) setDraft(null); }}
-            onEdit={() => { if (!draft?.body) return; setText(draft.body); editingDraft.current = draft.id; setDraft(null); }}
+            onEdit={() => {
+              if (!draft?.body) return;
+              setText(draft.body); editingDraft.current = draft.id; setDraft(null);
+              if (window.matchMedia("(max-width: 767px)").matches) setExpanded(true);
+            }}
             onDismiss={closeDraft} onRetry={requestDraft} />
         )}
         {open ? (
-          <form onSubmit={sendText} className="flex items-end gap-1.5">
+          <form onSubmit={sendText} className="flex flex-col gap-1 md:flex-row md:items-end md:gap-1.5">
             <input ref={fileInput} type="file" hidden
               accept="image/jpeg,image/png,video/mp4,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = ""; }} />
-            <IconButton label="Attach a photo or file" onClick={() => fileInput.current?.click()}>
-              <path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.5 3.5 0 015 5L10.5 19a2 2 0 01-3-3L15 8.5" />
-            </IconButton>
-            <IconButton label="Quick replies" onClick={() => setShowQuick(true)}>
-              <path d="M13 2L4 14h7l-1 8 9-12h-7z" />
-            </IconButton>
-            <IconButton label="Draft a reply" onClick={requestDraft}>
-              <path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
-            </IconButton>
-            <IconButton label="Send a template" onClick={() => setShowTemplates(true)}>
-              <path d="M4 4h16v16H4z" /><path d="M8 9h8M8 13h8M8 17h5" />
-            </IconButton>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} rows={1} placeholder="Message"
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) { e.preventDefault(); sendText(); } }}
-              className="flex-1 resize-none max-h-40 rounded-2xl bg-panel border border-line px-4 py-2.5 outline-none focus:border-accent field-sizing-content" />
-            <button disabled={sending || !text.trim()} aria-label="Send"
-              className="shrink-0 h-11 w-11 rounded-full bg-accent text-accent-ink flex items-center justify-center disabled:opacity-40">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 20.5l18-8.5L3 3.5v6.6l12 1.9-12 1.9z" /></svg>
-            </button>
+            {/* On phones the tools sit on their own row so the message box gets the full width below them. */}
+            <div className="flex items-center gap-1.5">
+              <IconButton label="Attach a photo or file" onClick={() => fileInput.current?.click()}>
+                <path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.5 3.5 0 015 5L10.5 19a2 2 0 01-3-3L15 8.5" />
+              </IconButton>
+              <IconButton label="Quick replies" onClick={() => setShowQuick(true)}>
+                <path d="M13 2L4 14h7l-1 8 9-12h-7z" />
+              </IconButton>
+              <IconButton label="Draft a reply" onClick={requestDraft}>
+                <path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+              </IconButton>
+              <IconButton label="Send a template" onClick={() => setShowTemplates(true)}>
+                <path d="M4 4h16v16H4z" /><path d="M8 9h8M8 13h8M8 17h5" />
+              </IconButton>
+              <button type="button" onClick={() => setExpanded(true)} aria-label="Edit full screen" title="Edit full screen"
+                className="md:hidden ml-auto shrink-0 h-11 px-3 rounded-full text-muted text-sm flex items-center gap-1.5 active:bg-panel">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                Expand
+              </button>
+            </div>
+            <div className="flex items-end gap-1.5 md:flex-1">
+              <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} rows={1} placeholder="Message"
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) { e.preventDefault(); sendText(); } }}
+                className="flex-1 min-w-0 resize-none max-h-[45dvh] md:max-h-40 rounded-2xl bg-panel border border-line px-4 py-2.5 text-base leading-snug outline-none focus:border-accent" />
+              <SendButton disabled={sending || !text.trim()} />
+            </div>
           </form>
         ) : (
           <button onClick={() => setShowTemplates(true)} className="w-full h-11 rounded-full bg-panel text-text font-medium">
@@ -235,6 +256,11 @@ export default function Thread({ conversation, number, initial, me, members, ini
           </button>
         )}
       </footer>
+
+      {expanded && open && (
+        <FullEditor text={text} setText={setText} name={name} sending={sending} error={error}
+          onSend={() => sendText()} onClose={() => setExpanded(false)} />
+      )}
 
       {showContact && (
         <ContactPanel conv={conv} members={members} me={me}
@@ -266,5 +292,67 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
       className="shrink-0 h-11 w-10 rounded-full text-muted flex items-center justify-center active:bg-panel">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{children}</svg>
     </button>
+  );
+}
+
+function SendButton({ disabled, onClick }: { disabled: boolean; onClick?: () => void }) {
+  return (
+    <button type={onClick ? "button" : "submit"} onClick={onClick} disabled={disabled} aria-label="Send"
+      className="shrink-0 h-11 w-11 rounded-full bg-accent text-accent-ink flex items-center justify-center disabled:opacity-40">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 20.5l18-8.5L3 3.5v6.6l12 1.9-12 1.9z" /></svg>
+    </button>
+  );
+}
+
+// Full-screen editor for phones, so a long reply (often an agent draft) can be read and edited whole.
+// Sized to the visual viewport so the text stays above the on-screen keyboard on iOS and Android.
+function FullEditor({ text, setText, name, sending, error, onSend, onClose }: {
+  text: string; setText: (t: string) => void; name: string; sending: boolean; error: string | null;
+  onSend: () => void; onClose: () => void;
+}) {
+  const [vp, setVp] = useState<{ top: number; height: number } | null>(null);
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const v = window.visualViewport;
+    if (!v) return;
+    const update = () => setVp({ top: v.offsetTop, height: v.height });
+    update();
+    v.addEventListener("resize", update);
+    v.addEventListener("scroll", update);
+    return () => { v.removeEventListener("resize", update); v.removeEventListener("scroll", update); };
+  }, []);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+    el.scrollTop = el.scrollHeight;
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-x-0 z-50 flex flex-col bg-bg" role="dialog" aria-label="Edit reply"
+      style={vp ? { top: vp.top, height: vp.height } : { top: 0, height: "100dvh" }}>
+      <div className="shrink-0 flex items-center gap-2 px-2 h-14 border-b border-line pt-[env(safe-area-inset-top)] box-content">
+        <button type="button" onClick={onClose} className="p-2 text-muted" aria-label="Back to the chat">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M15 18l-6-6 6-6" /></svg>
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium leading-tight">Edit reply</div>
+          <div className="truncate text-xs text-muted">To {name} · {text.trim() ? `${text.length} characters` : "empty"}</div>
+        </div>
+        <SendButton disabled={sending || !text.trim()} onClick={onSend} />
+      </div>
+      {error && <p className="shrink-0 text-danger text-sm px-4 pt-2">{error}</p>}
+      <textarea ref={ref} value={text} onChange={(e) => setText(e.target.value)} placeholder="Message"
+        className="flex-1 min-h-0 w-full resize-none bg-bg px-4 py-3 text-base leading-relaxed outline-none" />
+    </div>
   );
 }
