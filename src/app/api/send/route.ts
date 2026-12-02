@@ -4,12 +4,15 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { graph } from "@/lib/whatsapp/graph";
 import { windowOpen } from "@/lib/window";
 import { resolveDrafts } from "@/lib/agent/draft";
+import { MSG_COLS } from "@/lib/messages";
 
 export const runtime = "nodejs";
 
-type Body =
-  | { conversationId: string; text: string; draftId?: string }
-  | { conversationId: string; template: { name: string; language: string; params: string[]; preview: string } };
+type Body = { conversationId: string; clientId?: string } & (
+  | { text: string; draftId?: string }
+  | { template: { name: string; language: string; params: string[]; preview: string } });
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
   const email = await currentMember();
@@ -20,6 +23,15 @@ export async function POST(req: NextRequest) {
   const { data: conv } = await db.from("wa_conversations")
     .select("id, phone_number_id, wa_id, last_inbound_at").eq("id", body.conversationId).single();
   if (!conv) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+
+  // Idempotency: the browser tags each message with an id. If that message was already sent (a retry
+  // after a dropped connection, or a double tap that got through), return it instead of sending again.
+  const clientId = body.clientId && UUID.test(body.clientId) ? body.clientId : null;
+  if (clientId) {
+    const { data: already } = await db.from("wa_messages").select(MSG_COLS)
+      .eq("conversation_id", conv.id).eq("raw->>client_id", clientId).maybeSingle();
+    if (already) return NextResponse.json({ ok: true, duplicate: true, wamid: already.wamid, message: already });
+  }
 
   let payload: Record<string, unknown>;
   let type: string;
@@ -56,12 +68,17 @@ export async function POST(req: NextRequest) {
       body: { messaging_product: "whatsapp", recipient_type: "individual", to: conv.wa_id, ...payload },
     });
     const wamid = res.messages[0].id;
-    const { error } = await db.rpc("wa_record_outbound", {
-      p_conversation_id: conv.id, p_wamid: wamid, p_type: type, p_body: preview, p_sent_by_email: email, p_raw: payload,
+    const { data: id, error } = await db.rpc("wa_record_outbound", {
+      p_conversation_id: conv.id, p_wamid: wamid, p_type: type, p_body: preview, p_sent_by_email: email,
+      p_raw: clientId ? { ...payload, client_id: clientId } : payload,
     });
     if (error) throw error;
-    await resolveDrafts(db, conv.id, email, "draftId" in body ? body.draftId : null);
-    return NextResponse.json({ ok: true, wamid });
+    // Return the saved row so the browser can swap its "sending" bubble for it without waiting on realtime.
+    const [{ data: message }] = await Promise.all([
+      db.from("wa_messages").select(MSG_COLS).eq("id", id).single(),
+      resolveDrafts(db, conv.id, email, "draftId" in body ? body.draftId : null),
+    ]);
+    return NextResponse.json({ ok: true, wamid, message });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });
   }

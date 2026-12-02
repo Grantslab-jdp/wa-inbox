@@ -85,6 +85,7 @@ async function downloadMedia(db: SupabaseClient, phoneNumberId: string, wamid: s
 export async function processWebhook(db: SupabaseClient, payload: WaWebhookPayload) {
   const errors: string[] = [];
   const toDraft = new Map<string, string>(); // conversation_id -> newest inbound message id
+  const pushes: Promise<unknown>[] = [];
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
       if (change.field !== "messages") continue;
@@ -109,34 +110,29 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
           p_raw: m,
         });
         if (error) { errors.push(`message ${m.id}: ${error.message}`); continue; }
-        if (newId && media) {
+        if (!newId) continue; // a retry of a message we already have
+        const { data: msg } = await db.from("wa_messages").select("conversation_id").eq("id", newId).single();
+        if (msg) toDraft.set(msg.conversation_id, newId);
+        // Notify first: the push no longer waits for a photo or voice note to download.
+        const name = names.get(m.from) ?? m.from;
+        pushes.push(pushToAll(db, {
+          title: name,
+          body: textOf(m) ?? (m.type === "audio" ? "Voice note" : m.type === "image" ? "Photo" : m.type === "video" ? "Video" : m.type === "document" ? "Document" : `[${m.type}]`),
+          url: msg ? `/c/${msg.conversation_id}` : "/",
+          tag: msg?.conversation_id,
+        }).catch((e) => { errors.push(`push ${m.id}: ${(e as Error).message}`); }));
+        if (media) {
           try { await downloadMedia(db, phoneNumberId, m.id, media); }
           catch (e) { errors.push(`media ${m.id}: ${(e as Error).message}`); }
         }
-        if (newId && m.referral) {
-          const { data: row } = await db.from("wa_messages").select("conversation_id").eq("id", newId).single();
-          if (row) {
-            // Only move forward: webhooks can arrive out of order, so keep the newest ad.
-            const at = new Date(Number(m.timestamp) * 1000).toISOString();
-            const { error: e2 } = await db.from("wa_conversations")
-              .update({ source: m.referral, source_at: at })
-              .eq("id", row.conversation_id)
-              .or(`source_at.is.null,source_at.lte.${at}`);
-            if (e2) errors.push(`referral ${m.id}: ${e2.message}`);
-          }
-        }
-        if (newId) {
-          try {
-            const { data: msg } = await db.from("wa_messages").select("conversation_id").eq("id", newId).single();
-            if (msg) toDraft.set(msg.conversation_id, newId);
-            const name = names.get(m.from) ?? m.from;
-            await pushToAll(db, {
-              title: name,
-              body: textOf(m) ?? (m.type === "audio" ? "Voice note" : m.type === "image" ? "Photo" : m.type === "document" ? "Document" : `[${m.type}]`),
-              url: msg ? `/c/${msg.conversation_id}` : "/",
-              tag: msg?.conversation_id,
-            });
-          } catch (e) { errors.push(`push ${m.id}: ${(e as Error).message}`); }
+        if (m.referral && msg) {
+          // Only move forward: webhooks can arrive out of order, so keep the newest ad.
+          const at = new Date(Number(m.timestamp) * 1000).toISOString();
+          const { error: e2 } = await db.from("wa_conversations")
+            .update({ source: m.referral, source_at: at })
+            .eq("id", msg.conversation_id)
+            .or(`source_at.is.null,source_at.lte.${at}`);
+          if (e2) errors.push(`referral ${m.id}: ${e2.message}`);
         }
       }
 
@@ -148,6 +144,7 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
       }
     }
   }
+  await Promise.all(pushes);
   // Suggested replies run after everything is recorded, one per conversation, in parallel.
   const drafts = await Promise.allSettled([...toDraft].map(([c, m]) => autoDraft(db, c, m)));
   for (const d of drafts) if (d.status === "rejected") errors.push((d.reason as Error).message);

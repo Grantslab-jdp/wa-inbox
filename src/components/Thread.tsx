@@ -1,7 +1,9 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { supabaseBrowser, realtimeAuth } from "@/lib/supabase/browser";
+import { supabaseBrowser } from "@/lib/supabase/browser";
+import { useLive, LiveNotice } from "@/lib/live";
+import { MSG_COLS, mergeMessages } from "@/lib/messages";
 import { dayLabel, displayName, msgTime, prettyNumber, remaining } from "@/lib/format";
 import { windowClosesAt } from "@/lib/window";
 import type { Conversation, Draft, Member, Message, WaNumber } from "@/lib/types";
@@ -15,7 +17,7 @@ import TemplatePicker from "./TemplatePicker";
 import QuickReplies from "./QuickReplies";
 import AttachSheet from "./AttachSheet";
 
-const MSG_COLS = "id, conversation_id, wamid, direction, type, body, media_mime, media_filename, media_path, status, error, sent_by_email, sent_at";
+type Outgoing = { text: string; draftId?: string | null } | { template: { name: string; language: string; params: string[]; preview: string } };
 
 export default function Thread({ conversation, number, initial, me, members, initialDraft }: {
   conversation: Conversation; number: WaNumber; initial: Message[]; me: string; members: Member[]; initialDraft: Draft | null;
@@ -26,7 +28,11 @@ export default function Thread({ conversation, number, initial, me, members, ini
   const [conv, setConv] = useState(conversation);
   const [messages, setMessages] = useState(initial);
   const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
+  // Outgoing messages go one at a time, in order, but you never wait on them to keep typing.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const outgoing = useRef(new Map<string, Outgoing>()); // local bubble id -> what to (re)send
+  const lastSend = useRef({ text: "", at: 0 });
+  const goneDrafts = useRef(new Set<string>()); // drafts used or dismissed here; don't let a refetch bring them back
   const [error, setError] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showQuick, setShowQuick] = useState(false);
@@ -72,61 +78,109 @@ export default function Thread({ conversation, number, initial, me, members, ini
     }
   }, [unread, conv.id]);
 
-  useEffect(() => {
-    const sb = supabaseBrowser();
-    const upsert = (m: Message) => setMessages((prev) => {
-      const i = prev.findIndex((x) => x.id === m.id);
-      if (i === -1) return [...prev, m].sort((a, b) => a.sent_at.localeCompare(b.sent_at));
-      const next = prev.slice(); next[i] = { ...prev[i], ...m }; return next;
-    });
-    const ch = sb.channel(`thread-${conv.id}`)
+  const merge = (rows: Message[]) => setMessages((prev) => mergeMessages(prev, rows));
+  const showDraft = (d: Draft | null) => {
+    if (d && (goneDrafts.current.has(d.id) || d.id === editingDraft.current)) return;
+    setDraft(d);
+  };
+
+  // Live updates for this chat, with a catch-up fetch on every (re)connect and a slow poll as a safety net.
+  const live = useLive(`thread-${conv.id}`,
+    (ch) => ch
       .on("postgres_changes", { event: "*", schema: "public", table: "wa_messages", filter: `conversation_id=eq.${conv.id}` },
-        (p) => { if ((p.new as Message)?.id) upsert(p.new as Message); })
+        (p) => { if ((p.new as Message)?.id) merge([p.new as Message]); })
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "wa_conversations", filter: `id=eq.${conv.id}` },
         (p) => setConv((c) => ({ ...c, ...(p.new as Conversation) })))
       .on("postgres_changes", { event: "*", schema: "public", table: "wa_drafts", filter: `conversation_id=eq.${conv.id}` },
         (p) => {
           const d = p.new as Draft;
           if (!d?.id) return;
-          if (d.status === "pending" || d.status === "error") { setDraft(d); setDrafting(false); }
+          if (d.status === "pending" || d.status === "error") { showDraft(d); setDrafting(false); }
           else setDraft((cur) => (cur?.id === d.id ? null : cur));
-        })
-      ;
-    realtimeAuth(sb).then(() => ch.subscribe((status, err) => { if (status !== "SUBSCRIBED") console.warn("realtime", status, err); }));
-    const onVis = async () => {
-      if (document.visibilityState !== "visible") return;
-      const [{ data: msgs }, { data: c }] = await Promise.all([
-        sb.from("wa_messages").select(MSG_COLS).eq("conversation_id", conv.id).order("sent_at", { ascending: false }).limit(300),
+        }),
+    async () => {
+      const sb = supabaseBrowser();
+      const [{ data: msgs }, { data: c }, { data: d }] = await Promise.all([
+        sb.from("wa_messages").select(MSG_COLS).eq("conversation_id", conv.id).order("sent_at", { ascending: false }).limit(100),
         sb.from("wa_conversations").select("*").eq("id", conv.id).single(),
+        sb.from("wa_drafts").select("*").eq("conversation_id", conv.id)
+          .in("status", ["pending", "error"]).order("created_at", { ascending: false }).limit(1).maybeSingle(),
       ]);
-      if (msgs) setMessages((msgs as Message[]).reverse());
+      if (msgs) merge(msgs as Message[]);
       if (c) setConv(c as Conversation);
-      const { data: d } = await sb.from("wa_drafts").select("*").eq("conversation_id", conv.id)
-        .in("status", ["pending", "error"]).order("created_at", { ascending: false }).limit(1).maybeSingle();
-      setDraft((d as Draft) ?? null);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => { sb.removeChannel(ch); document.removeEventListener("visibilitychange", onVis); };
-  }, [conv.id]);
+      if (!drafting) showDraft((d as Draft) ?? null);
+    });
 
-  async function send(body: object) {
-    setSending(true);
-    setError(null);
-    try {
-      const r = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ conversationId: conv.id, ...body }) });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || "Send failed");
-      return true;
-    } catch (e) {
-      setError((e as Error).message);
-      return false;
-    } finally { setSending(false); }
+  // Show the message straight away as "sending", then swap in the saved row when the server confirms.
+  function deliver(localId: string, clientId: string) {
+    const what = outgoing.current.get(localId);
+    if (!what) return;
+    setMessages((prev) => prev.map((m) => (m.id === localId ? { ...m, local: "sending", local_error: undefined } : m)));
+    queue.current = queue.current.then(async () => {
+      try {
+        const r = await fetch("/api/send", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ conversationId: conv.id, clientId, ...what }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || `Send failed (${r.status})`);
+        outgoing.current.delete(localId);
+        if (j.message) merge([j.message as Message]);
+        else setMessages((prev) => prev.map((m) => (m.id === localId ? { ...m, local: undefined, status: "sent", wamid: j.wamid } : m)));
+      } catch (e) {
+        const msg = e instanceof TypeError
+          ? "Couldn't confirm it went (connection dropped). Retry is safe: it won't send twice."
+          : (e as Error).message;
+        setMessages((prev) => prev.map((m) => (m.id === localId ? { ...m, local: "failed", local_error: msg } : m)));
+      }
+    });
   }
 
-  async function sendText(e?: React.FormEvent) {
+  function sendOut(what: Outgoing, preview: string, type: string) {
+    const clientId = crypto.randomUUID();
+    const localId = `local-${clientId}`;
+    outgoing.current.set(localId, what);
+    const bubble: Message = {
+      id: localId, conversation_id: conv.id, wamid: null, direction: "out", type, body: preview,
+      media_mime: null, media_filename: null, media_path: null, status: null, error: null,
+      sent_by_email: me, sent_at: new Date().toISOString(), client_id: clientId, local: "sending",
+    };
+    stick.current = true;
+    setMessages((prev) => [...prev, bubble]);
+    deliver(localId, clientId);
+  }
+
+  function retry(m: Message) { if (m.client_id) deliver(m.id, m.client_id); }
+  function discard(m: Message) {
+    const what = outgoing.current.get(m.id);
+    outgoing.current.delete(m.id);
+    setMessages((prev) => prev.filter((x) => x.id !== m.id));
+    // Put unsent text back in the box so nothing is lost.
+    if (what && "text" in what && !text.trim()) setText(what.text);
+  }
+
+  function sendText(e?: React.FormEvent) {
     e?.preventDefault();
-    if (!text.trim() || !open) return;
-    if (await send({ text, draftId: editingDraft.current })) { setText(""); editingDraft.current = null; setDraft(null); setExpanded(false); }
+    const t = text.trim();
+    if (!t || !open) return;
+    // Belt and braces against a double tap or a held Enter key.
+    if (lastSend.current.text === t && Date.now() - lastSend.current.at < 3000) return;
+    lastSend.current = { text: t, at: Date.now() };
+    const draftId = editingDraft.current;
+    editingDraft.current = null;
+    // Sending anything resolves the pending draft on the server; hide it here now.
+    if (draft) goneDrafts.current.add(draft.id);
+    if (draftId) goneDrafts.current.add(draftId);
+    setText(""); setDraft(null); setExpanded(false);
+    sendOut({ text: t, draftId }, t, "text");
+  }
+
+  function sendDraft() {
+    if (!draft?.body) return;
+    const d = draft;
+    goneDrafts.current.add(d.id);
+    setDraft(null);
+    sendOut({ text: d.body!, draftId: d.id }, d.body!, "text");
   }
 
   async function requestDraft() {
@@ -147,6 +201,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
   async function closeDraft() {
     if (!draft) return;
     const id = draft.id;
+    goneDrafts.current.add(id);
     setDraft(null);
     await supabaseBrowser().from("wa_drafts")
       .update({ status: "dismissed", resolved_at: new Date().toISOString(), resolved_by: me }).eq("id", id);
@@ -175,6 +230,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
           <button onClick={() => setShowContact(true)} className="shrink-0 px-3 text-sm text-muted">Details</button>
         </div>
         {conv.source && <AdSourceCard source={conv.source} />}
+        <LiveNotice status={live} />
         {conv.labels.length > 0 && (
           <div className="flex gap-1.5 px-4 pt-1 overflow-x-auto">
             {conv.labels.map((l) => (
@@ -199,7 +255,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
           return (
             <div key={m.id}>
               {showDay && <div className="text-center my-3"><span className="text-xs text-muted bg-panel rounded-full px-3 py-1">{day}</span></div>}
-              <MessageBubble m={m} me={me} time={msgTime(m.sent_at)} />
+              <MessageBubble m={m} me={me} time={msgTime(m.sent_at)} onRetry={retry} onDiscard={discard} />
             </div>
           );
         })}
@@ -209,8 +265,8 @@ export default function Thread({ conversation, number, initial, me, members, ini
       <footer className="shrink-0 border-t border-line bg-bg px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         {error && <p className="text-danger text-sm px-2 pb-2">{error}</p>}
         {open && (
-          <DraftCard draft={draft} drafting={drafting} sending={sending}
-            onSend={async () => { if (draft?.body && (await send({ text: draft.body, draftId: draft.id }))) setDraft(null); }}
+          <DraftCard draft={draft} drafting={drafting} sending={false}
+            onSend={sendDraft}
             onEdit={() => {
               if (!draft?.body) return;
               setText(draft.body); editingDraft.current = draft.id; setDraft(null);
@@ -247,7 +303,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
               <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} rows={1} placeholder="Message"
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) { e.preventDefault(); sendText(); } }}
                 className="flex-1 min-w-0 resize-none max-h-[45dvh] md:max-h-40 rounded-2xl bg-panel border border-line px-4 py-2.5 text-base leading-snug outline-none focus:border-accent" />
-              <SendButton disabled={sending || !text.trim()} />
+              <SendButton disabled={!text.trim()} />
             </div>
           </form>
         ) : (
@@ -258,7 +314,7 @@ export default function Thread({ conversation, number, initial, me, members, ini
       </footer>
 
       {expanded && open && (
-        <FullEditor text={text} setText={setText} name={name} sending={sending} error={error}
+        <FullEditor text={text} setText={setText} name={name} sending={false} error={error}
           onSend={() => sendText()} onClose={() => setExpanded(false)} />
       )}
 
@@ -275,12 +331,12 @@ export default function Thread({ conversation, number, initial, me, members, ini
 
       {file && (
         <AttachSheet file={file} conversationId={conv.id} pnid={conv.phone_number_id}
-          onClose={() => setFile(null)} onDone={() => setFile(null)} />
+          onClose={() => setFile(null)} onDone={(m) => { setFile(null); if (m) { stick.current = true; merge([m]); } }} />
       )}
 
       {showTemplates && (
-        <TemplatePicker pnid={conv.phone_number_id} sending={sending} onClose={() => setShowTemplates(false)}
-          onSend={async (t) => { if (await send({ template: t })) setShowTemplates(false); }} />
+        <TemplatePicker pnid={conv.phone_number_id} sending={false} onClose={() => setShowTemplates(false)}
+          onSend={(t) => { setShowTemplates(false); sendOut({ template: t }, t.preview, "template"); }} />
       )}
     </div>
   );
