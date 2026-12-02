@@ -3,6 +3,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { env } from "../env";
 import { pushToAll } from "../push";
 import { autoDraft } from "../agent/draft";
+import { classifyConversation } from "../agent/classify";
+import { isSpam } from "../labels";
 
 // Minimal shapes of the Cloud API webhook payload we rely on.
 type WaContact = { wa_id: string; profile?: { name?: string } };
@@ -111,11 +113,13 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
         });
         if (error) { errors.push(`message ${m.id}: ${error.message}`); continue; }
         if (!newId) continue; // a retry of a message we already have
-        const { data: msg } = await db.from("wa_messages").select("conversation_id").eq("id", newId).single();
+        const { data: msg } = await db.from("wa_messages").select("conversation_id, wa_conversations(labels)").eq("id", newId).single();
         if (msg) toDraft.set(msg.conversation_id, newId);
         // Notify first: the push no longer waits for a photo or voice note to download.
+        // Chats already filed as spam stay quiet.
+        const convLabels = (msg?.wa_conversations as unknown as { labels?: string[] } | null)?.labels;
         const name = names.get(m.from) ?? m.from;
-        pushes.push(pushToAll(db, {
+        if (!isSpam(convLabels)) pushes.push(pushToAll(db, {
           title: name,
           body: textOf(m) ?? (m.type === "audio" ? "Voice note" : m.type === "image" ? "Photo" : m.type === "video" ? "Video" : m.type === "document" ? "Document" : `[${m.type}]`),
           url: msg ? `/c/${msg.conversation_id}` : "/",
@@ -145,8 +149,14 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
     }
   }
   await Promise.all(pushes);
-  // Suggested replies run after everything is recorded, one per conversation, in parallel.
-  const drafts = await Promise.allSettled([...toDraft].map(([c, m]) => autoDraft(db, c, m)));
+  // Per conversation, in parallel: file it under a topic label, then (unless it's spam) write a suggested reply.
+  const drafts = await Promise.allSettled([...toDraft].map(async ([c, m]) => {
+    try { await classifyConversation(db, c); }
+    catch (e) { errors.push(`classify ${c}: ${(e as Error).message}`); }
+    const { data } = await db.from("wa_conversations").select("labels").eq("id", c).single();
+    if (isSpam(data?.labels)) return;
+    await autoDraft(db, c, m);
+  }));
   for (const d of drafts) if (d.status === "rejected") errors.push((d.reason as Error).message);
   return errors;
 }
