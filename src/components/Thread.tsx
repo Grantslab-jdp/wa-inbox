@@ -78,6 +78,8 @@ export default function Thread({ conversation, number, initial, me, members, ini
     }
   }, [unread, conv.id]);
 
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const merge = (rows: Message[]) => setMessages((prev) => mergeMessages(prev, rows));
   const showDraft = (d: Draft | null) => {
     if (d && (goneDrafts.current.has(d.id) || d.id === editingDraft.current)) return;
@@ -100,13 +102,21 @@ export default function Thread({ conversation, number, initial, me, members, ini
         }),
     async () => {
       const sb = supabaseBrowser();
-      const [{ data: msgs }, { data: c }, { data: d }] = await Promise.all([
+      // Everything since the newest message we already have (with a margin for clock skew and late writes),
+      // so a long sleep can't leave a gap; plus the newest 100 to pick up tick changes on recent messages.
+      const saved = messagesRef.current.filter((m) => !m.local);
+      const newest = saved.length ? saved[saved.length - 1].sent_at : null;
+      const since = newest ? new Date(new Date(newest).getTime() - 5 * 60_000).toISOString() : null;
+      const [{ data: msgs }, { data: gap }, { data: c }, { data: d }] = await Promise.all([
         sb.from("wa_messages").select(MSG_COLS).eq("conversation_id", conv.id).order("sent_at", { ascending: false }).limit(100),
+        since
+          ? sb.from("wa_messages").select(MSG_COLS).eq("conversation_id", conv.id).gte("sent_at", since).order("sent_at").limit(1000)
+          : Promise.resolve({ data: null }),
         sb.from("wa_conversations").select("*").eq("id", conv.id).single(),
         sb.from("wa_drafts").select("*").eq("conversation_id", conv.id)
           .in("status", ["pending", "error"]).order("created_at", { ascending: false }).limit(1).maybeSingle(),
       ]);
-      if (msgs) merge(msgs as Message[]);
+      merge([...((gap ?? []) as Message[]), ...((msgs ?? []) as Message[])]);
       if (c) setConv(c as Conversation);
       if (!drafting) showDraft((d as Draft) ?? null);
     });

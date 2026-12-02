@@ -5,6 +5,7 @@ import { env } from "@/lib/env";
 import { graph } from "@/lib/whatsapp/graph";
 import { windowOpen } from "@/lib/window";
 import { MSG_COLS } from "@/lib/messages";
+import { reserveKey, releaseKey, waitForRow } from "@/lib/send-key";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -32,8 +33,12 @@ export async function POST(req: NextRequest) {
   const { data: conv } = await db.from("wa_conversations")
     .select("id, phone_number_id, wa_id, last_inbound_at").eq("id", conversationId).single();
   if (!conv) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
-  const { data: already } = await db.from("wa_messages").select(MSG_COLS)
-    .eq("conversation_id", conv.id).eq("media_path", path).eq("direction", "out").maybeSingle();
+  const findSent = async () => {
+    const { data } = await db.from("wa_messages").select(MSG_COLS)
+      .eq("conversation_id", conv.id).eq("media_path", path).eq("direction", "out").maybeSingle();
+    return data;
+  };
+  const already = await findSent();
   if (already) return NextResponse.json({ ok: true, duplicate: true, wamid: already.wamid, message: already });
   if (!windowOpen(conv.last_inbound_at)) {
     return NextResponse.json({ error: "The 24-hour window is closed. Send a template first." }, { status: 409 });
@@ -47,6 +52,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `WhatsApp allows ${kind}s up to ${LIMIT[kind]} MB.` }, { status: 413 });
   }
 
+  // Claim the upload path atomically before calling WhatsApp, so a retry racing the original can't send twice.
+  const key = `media:${path}`;
+  if ((await reserveKey(db, key)) === "taken") {
+    const row = await waitForRow(findSent, 20000);
+    if (row) return NextResponse.json({ ok: true, duplicate: true, wamid: row.wamid, message: row });
+    return NextResponse.json({ error: "Still sending from an earlier try. It will show in the chat once WhatsApp confirms.", inProgress: true }, { status: 409 });
+  }
+
+  let sent = false;
   try {
     // 1. Upload the file to WhatsApp.
     const form = new FormData();
@@ -69,6 +83,7 @@ export async function POST(req: NextRequest) {
       body: { messaging_product: "whatsapp", recipient_type: "individual", to: conv.wa_id, ...payload },
     });
     const wamid = res.messages[0].id;
+    sent = true;
 
     // 3. Record it, pointing at our stored copy.
     const { data: id, error } = await db.rpc("wa_record_outbound", {
@@ -81,6 +96,7 @@ export async function POST(req: NextRequest) {
       .eq("id", id).select(MSG_COLS).single();
     return NextResponse.json({ ok: true, wamid, message });
   } catch (e) {
+    if (!sent) await releaseKey(db, key);
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });
   }
 }

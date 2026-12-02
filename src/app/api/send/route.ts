@@ -5,6 +5,7 @@ import { graph } from "@/lib/whatsapp/graph";
 import { windowOpen } from "@/lib/window";
 import { resolveDrafts } from "@/lib/agent/draft";
 import { MSG_COLS } from "@/lib/messages";
+import { reserveKey, releaseKey, waitForRow } from "@/lib/send-key";
 
 export const runtime = "nodejs";
 
@@ -27,9 +28,13 @@ export async function POST(req: NextRequest) {
   // Idempotency: the browser tags each message with an id. If that message was already sent (a retry
   // after a dropped connection, or a double tap that got through), return it instead of sending again.
   const clientId = body.clientId && UUID.test(body.clientId) ? body.clientId : null;
+  const findSent = async () => {
+    const { data } = await db.from("wa_messages").select(MSG_COLS)
+      .eq("conversation_id", conv.id).eq("raw->>client_id", clientId!).maybeSingle();
+    return data;
+  };
   if (clientId) {
-    const { data: already } = await db.from("wa_messages").select(MSG_COLS)
-      .eq("conversation_id", conv.id).eq("raw->>client_id", clientId).maybeSingle();
+    const already = await findSent();
     if (already) return NextResponse.json({ ok: true, duplicate: true, wamid: already.wamid, message: already });
   }
 
@@ -62,12 +67,22 @@ export async function POST(req: NextRequest) {
     preview = t.preview;
   }
 
+  // Claim the key atomically before calling WhatsApp, so a retry racing the original can't send twice.
+  const key = clientId ? `send:${clientId}` : null;
+  if (key && (await reserveKey(db, key)) === "taken") {
+    const row = await waitForRow(findSent);
+    if (row) return NextResponse.json({ ok: true, duplicate: true, wamid: row.wamid, message: row });
+    return NextResponse.json({ error: "Still sending from an earlier try. It will show here once WhatsApp confirms.", inProgress: true }, { status: 409 });
+  }
+
+  let sent = false;
   try {
     const res = await graph<{ messages: { id: string }[] }>(`${conv.phone_number_id}/messages`, {
       method: "POST",
       body: { messaging_product: "whatsapp", recipient_type: "individual", to: conv.wa_id, ...payload },
     });
     const wamid = res.messages[0].id;
+    sent = true;
     const { data: id, error } = await db.rpc("wa_record_outbound", {
       p_conversation_id: conv.id, p_wamid: wamid, p_type: type, p_body: preview, p_sent_by_email: email,
       p_raw: clientId ? { ...payload, client_id: clientId } : payload,
@@ -80,6 +95,8 @@ export async function POST(req: NextRequest) {
     ]);
     return NextResponse.json({ ok: true, wamid, message });
   } catch (e) {
+    // WhatsApp didn't take it: free the key so Retry can try again. If it did, keep the key so a retry can't resend.
+    if (key && !sent) await releaseKey(db, key);
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });
   }
 }
