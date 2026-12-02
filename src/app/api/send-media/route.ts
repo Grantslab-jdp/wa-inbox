@@ -91,6 +91,8 @@ export async function POST(req: NextRequest) {
       p_body: caption || (kind === "document" ? filename : null), p_sent_by_email: email, p_raw: payload,
     });
     if (error) throw error;
+    // Whoever answers an unassigned chat first becomes its handler.
+    await db.from("wa_conversations").update({ assigned_to: email }).eq("id", conv.id).is("assigned_to", null);
     const { data: message } = await db.from("wa_messages")
       .update({ media_path: path, media_mime: mime, media_filename: filename, media_id: upJson.id })
       .eq("id", id).select(MSG_COLS).single();

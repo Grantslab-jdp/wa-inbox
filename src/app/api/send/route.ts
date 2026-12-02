@@ -88,6 +88,8 @@ export async function POST(req: NextRequest) {
       p_raw: clientId ? { ...payload, client_id: clientId } : payload,
     });
     if (error) throw error;
+    // Whoever answers an unassigned chat first becomes its handler.
+    await db.from("wa_conversations").update({ assigned_to: email }).eq("id", conv.id).is("assigned_to", null);
     // Return the saved row so the browser can swap its "sending" bubble for it without waiting on realtime.
     const [{ data: message }] = await Promise.all([
       db.from("wa_messages").select(MSG_COLS).eq("id", id).single(),

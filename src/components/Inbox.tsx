@@ -6,14 +6,14 @@ import { useLive, LiveNotice } from "@/lib/live";
 import { displayName, listTime } from "@/lib/format";
 import { windowOpen } from "@/lib/window";
 import type { Conversation, Member, WaNumber } from "@/lib/types";
-import { labelColour } from "@/lib/labels";
+import { labelColour, isSpam } from "@/lib/labels";
 import PushToggle from "./PushToggle";
 import SignOut from "./SignOut";
 
 const TAB_KEY = "wa-inbox-number";
 
-type Filter = "all" | "unread" | "needs" | "mine" | "unassigned";
-const FILTERS: [Filter, string][] = [["all", "All"], ["unread", "Unread"], ["needs", "Needs you"], ["mine", "Mine"], ["unassigned", "Unassigned"]];
+type Filter = "all" | "unread" | "needs" | "mine" | "unassigned" | "spam";
+const FILTERS: [Filter, string][] = [["all", "All"], ["unread", "Unread"], ["needs", "Needs you"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["spam", "Spam"]];
 
 export default function Inbox({ numbers, initial, me, members }: { numbers: WaNumber[]; initial: Conversation[]; me: string; members: Member[] }) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -49,7 +49,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
 
   const unreadBy = useMemo(() => {
     const m = new Map<string, number>();
-    for (const c of convs) m.set(c.phone_number_id, (m.get(c.phone_number_id) ?? 0) + (c.unread_count > 0 ? 1 : 0));
+    for (const c of convs) m.set(c.phone_number_id, (m.get(c.phone_number_id) ?? 0) + (c.unread_count > 0 && !isSpam(c.labels) ? 1 : 0));
     return m;
   }, [convs]);
 
@@ -57,6 +57,8 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
   const digits = needle.replace(/\D/g, "");
   const list = convs.filter((c) => {
     if (c.phone_number_id !== tab) return false;
+    // Spam lives only under its own filter.
+    if ((filter === "spam") !== isSpam(c.labels)) return false;
     if (filter === "unread" && !c.unread_count) return false;
     if (filter === "needs" && !c.handover_requested) return false;
     if (filter === "mine" && c.assigned_to !== me) return false;
