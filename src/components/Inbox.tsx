@@ -57,8 +57,8 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
   const digits = needle.replace(/\D/g, "");
   const list = convs.filter((c) => {
     if (c.phone_number_id !== tab) return false;
-    // Spam lives only under its own filter.
-    if ((filter === "spam") !== isSpam(c.labels)) return false;
+    // Spam lives only under its own filter, but a search finds it anywhere.
+    if (!needle && (filter === "spam") !== isSpam(c.labels)) return false;
     if (filter === "unread" && !c.unread_count) return false;
     if (filter === "needs" && !c.handover_requested) return false;
     if (filter === "mine" && c.assigned_to !== me) return false;
@@ -67,6 +67,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
     return [c.contact_name, c.last_message_preview, c.notes, c.source?.headline, ...(c.labels ?? [])].some((v) => v?.toLowerCase().includes(needle))
       || (digits.length >= 3 && c.wa_id.includes(digits.replace(/^0/, "")));
   });
+  const spamCount = convs.filter((c) => c.phone_number_id === tab && isSpam(c.labels)).length;
   const initialsOf = (email: string) => (members.find((m) => m.email === email)?.display_name ?? email)[0].toUpperCase();
 
   return (
@@ -105,14 +106,14 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
             {FILTERS.map(([f, label]) => (
               <button key={f} onClick={() => setFilter(f)}
                 className={`px-3 py-1 rounded-full text-xs whitespace-nowrap ${filter === f ? "bg-text text-bg font-medium" : "bg-panel text-muted"}`}>
-                {label}
+                {label}{f === "spam" && spamCount > 0 && <span className="ml-1 opacity-70">{spamCount}</span>}
               </button>
             ))}
           </div>
         </div>
       </header>
 
-      {list.length === 0 ? (
+      {list.length === 0 && !(filter === "all" && !needle && spamCount) ? (
         <p className="text-muted text-center mt-20 px-6">
           {needle || filter !== "all" ? "Nothing matches." : "No conversations yet. New WhatsApp messages will appear here."}
         </p>
@@ -158,6 +159,11 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
             );
           })}
         </ul>
+      )}
+      {filter === "all" && !needle && spamCount > 0 && (
+        <button onClick={() => setFilter("spam")} className="mx-auto my-6 text-xs text-muted underline underline-offset-2">
+          {spamCount} {spamCount === 1 ? "chat" : "chats"} filed as Spam, not shown here. Show {spamCount === 1 ? "it" : "them"}
+        </button>
       )}
     </div>
   );
