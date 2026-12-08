@@ -6,14 +6,14 @@ import { useLive, LiveNotice } from "@/lib/live";
 import { displayName, listTime } from "@/lib/format";
 import { windowOpen } from "@/lib/window";
 import type { Conversation, Member, WaNumber } from "@/lib/types";
-import { labelColour, isSpam } from "@/lib/labels";
+import { labelColour, isSpam, hasOrdered } from "@/lib/labels";
 import PushToggle from "./PushToggle";
 import SignOut from "./SignOut";
 
 const TAB_KEY = "wa-inbox-number";
 
-type Filter = "all" | "unread" | "needs" | "mine" | "unassigned" | "spam";
-const FILTERS: [Filter, string][] = [["all", "All"], ["unread", "Unread"], ["needs", "Needs you"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["spam", "Spam"]];
+type Filter = "all" | "unread" | "needs" | "orders" | "mine" | "unassigned" | "spam";
+const FILTERS: [Filter, string][] = [["all", "All"], ["unread", "Unread"], ["needs", "Needs you"], ["orders", "Orders"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["spam", "Spam"]];
 
 export default function Inbox({ numbers, initial, me, members }: { numbers: WaNumber[]; initial: Conversation[]; me: string; members: Member[] }) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -61,6 +61,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
     if (!needle && (filter === "spam") !== isSpam(c.labels)) return false;
     if (filter === "unread" && !c.unread_count) return false;
     if (filter === "needs" && !c.handover_requested) return false;
+    if (filter === "orders" && !hasOrdered(c.labels)) return false;
     if (filter === "mine" && c.assigned_to !== me) return false;
     if (filter === "unassigned" && c.assigned_to) return false;
     if (!needle) return true;
@@ -68,6 +69,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
       || (digits.length >= 3 && c.wa_id.includes(digits.replace(/^0/, "")));
   });
   const spamCount = convs.filter((c) => c.phone_number_id === tab && isSpam(c.labels)).length;
+  const orderCount = convs.filter((c) => c.phone_number_id === tab && !isSpam(c.labels) && hasOrdered(c.labels)).length;
   const initialsOf = (email: string) => (members.find((m) => m.email === email)?.display_name ?? email)[0].toUpperCase();
 
   return (
@@ -107,6 +109,7 @@ export default function Inbox({ numbers, initial, me, members }: { numbers: WaNu
               <button key={f} onClick={() => setFilter(f)}
                 className={`px-3 py-1 rounded-full text-xs whitespace-nowrap ${filter === f ? "bg-text text-bg font-medium" : "bg-panel text-muted"}`}>
                 {label}{f === "spam" && spamCount > 0 && <span className="ml-1 opacity-70">{spamCount}</span>}
+                {f === "orders" && orderCount > 0 && <span className="ml-1 opacity-70">{orderCount}</span>}
               </button>
             ))}
           </div>
