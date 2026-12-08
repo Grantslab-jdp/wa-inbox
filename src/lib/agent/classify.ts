@@ -38,22 +38,26 @@ type Msg = { direction: "in" | "out"; type: string; body: string | null };
  */
 export async function classifyConversation(db: SupabaseClient, conversationId: string): Promise<string | null> {
   if (!process.env.ANTHROPIC_API_KEY) return null;
-  const [{ data: conv }, { data: desc }, { data: orders }] = await Promise.all([
+  const [{ data: conv }, { data: desc }] = await Promise.all([
     db.from("wa_conversations").select("id, labels, contact_name, wa_id").eq("id", conversationId).single(),
     db.from("wa_messages").select("direction, type, body").eq("conversation_id", conversationId)
       .order("sent_at", { ascending: false }).limit(20),
-    db.from("orders").select("phone, status").in("status", PAID_STATUSES).order("created_at", { ascending: false }).limit(1000),
   ]);
   if (!conv || !desc?.length) return null;
-  const current: string[] = conv.labels ?? [];
+  let current: string[] = conv.labels ?? [];
+
+  // Narrow in the database by the number's last four digits (contiguous in any common phone format),
+  // then match the full normalised number here.
+  const { data: orders } = await db.from("orders").select("phone").in("status", PAID_STATUSES)
+    .ilike("phone", `%${String(conv.wa_id ?? "").slice(-4)}%`).limit(200);
 
   // Order is a fact, not a topic: once a chat has it, it keeps it (only a person takes it off).
   // A later return or complaint is added alongside it; other topics don't replace it.
-  const paidOnSite = (orders ?? []).some((o) => phoneDigits(o.phone) === conv.wa_id);
+  // Then carry on classifying, so a complaint in the same message still adds Returns.
+  const paidOnSite = String(conv.wa_id ?? "").length >= 4 && (orders ?? []).some((o) => phoneDigits(o.phone) === conv.wa_id);
   if (paidOnSite && !current.includes("Order")) {
-    const next = [...current.filter((l) => !(AUTO_LABELS as readonly string[]).includes(l) || l === "Returns"), "Order"];
-    await db.from("wa_conversations").update({ labels: next }).eq("id", conversationId);
-    return "Order";
+    current = [...current.filter((l) => !(AUTO_LABELS as readonly string[]).includes(l) || l === "Returns"), "Order"];
+    await db.from("wa_conversations").update({ labels: current }).eq("id", conversationId);
   }
   const chat = (desc as Msg[]).reverse()
     .map((m) => `${m.direction === "in" ? "Customer" : "Us"}: ${m.type !== "text" && m.type !== "template" ? `[${m.type}] ` : ""}${(m.body ?? "").slice(0, 600)}`)
