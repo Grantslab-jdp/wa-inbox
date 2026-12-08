@@ -16,3 +16,9 @@ export function labelColour(label: string): string {
   for (const ch of label.toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return `hsl(${h} 45% 70%)`;
 }
+
+// Labels that mean the customer has actually bought something (the Orders filter).
+export const ORDER_LABELS = ["Order", "Paid", "Shipped"];
+export function hasOrdered(labels: string[] | null | undefined) {
+  return (labels ?? []).some((l) => ORDER_LABELS.includes(l));
+}
