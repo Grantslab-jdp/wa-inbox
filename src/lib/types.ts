@@ -1,4 +1,4 @@
-export type WaNumber = { phone_number_id: string; label: string | null; display_phone_number: string | null; waba_id: string | null; agent_config?: { house_rules?: string; auto_draft?: boolean } };
+export type WaNumber = { phone_number_id: string; label: string | null; display_phone_number: string | null; waba_id: string | null; agent_config?: { house_rules?: string; auto_draft?: boolean; email_nudge?: boolean } };
 
 export type Conversation = {
   id: string;
@@ -15,6 +15,10 @@ export type Conversation = {
   labels: string[];
   assigned_to: string | null;
   source?: AdSource | null;
+  /** Email address the customer shared in the chat (or a team member typed in). */
+  email?: string | null;
+  email_at?: string | null;
+  email_nudge_at?: string | null;
   source_at?: string | null;
 };
 
