@@ -13,6 +13,8 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
 }) {
   const sb = supabaseBrowser();
   const [notes, setNotes] = useState(conv.notes ?? "");
+  const [email, setEmail] = useState(conv.email ?? "");
+  const [emailSaved, setEmailSaved] = useState<"" | "saved" | "invalid">("");
   const [custom, setCustom] = useState("");
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [saved, setSaved] = useState<"" | "saving" | "saved">("");
@@ -33,6 +35,17 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
     setSaved("saved");
   }
 
+  async function saveEmail() {
+    const v = email.trim().toLowerCase();
+    if (v === (conv.email ?? "")) return;
+    if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) { setEmailSaved("invalid"); return; }
+    await patch({ email: v || null, email_at: v ? new Date().toISOString() : null });
+    setEmail(v);
+    setEmailSaved("saved");
+  }
+
+  function close() { saveNotes(); saveEmail(); onClose(); }
+
   function toggle(label: string) {
     const has = conv.labels.includes(label);
     patch({ labels: has ? conv.labels.filter((l) => l !== label) : [...conv.labels, label] });
@@ -41,7 +54,7 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
   const allLabels = Array.from(new Set([...PRESET_LABELS, ...conv.labels]));
 
   return (
-    <div className="fixed inset-0 z-20 bg-black/60 flex items-end sm:items-center justify-center" onClick={() => { saveNotes(); onClose(); }}>
+    <div className="fixed inset-0 z-20 bg-black/60 flex items-end sm:items-center justify-center" onClick={close}>
       <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-panel rounded-t-2xl sm:rounded-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-5"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between">
@@ -49,8 +62,27 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
             <h2 className="font-semibold text-lg">{displayName(conv)}</h2>
             <p className="text-sm text-muted">{prettyNumber(conv.wa_id)}</p>
           </div>
-          <button onClick={() => { saveNotes(); onClose(); }} className="text-sm text-muted">Done</button>
+          <button onClick={close} className="text-sm text-muted">Done</button>
         </div>
+
+        <section>
+          <div className="flex items-baseline justify-between mb-2">
+            <h3 className="text-xs uppercase tracking-wide text-muted">Email</h3>
+            <span className="text-xs text-muted">{emailSaved === "saved" ? "Saved" : emailSaved === "invalid" ? "That doesn't look like an email address" : ""}</span>
+          </div>
+          <div className="flex gap-2">
+            <input type="email" inputMode="email" value={email} onChange={(e) => { setEmail(e.target.value); setEmailSaved(""); }} onBlur={saveEmail}
+              placeholder="Saved here when they send it in the chat"
+              className="flex-1 min-w-0 rounded-xl bg-bg border border-line px-3 py-2 text-sm outline-none focus:border-accent" />
+            {conv.email && (
+              <a href={`mailto:${conv.email}`} className="px-4 py-2 rounded-xl bg-panel-2 text-sm shrink-0">Email</a>
+            )}
+          </div>
+          <p className="text-xs text-muted mt-1">
+            {conv.email_nudge_at ? `Asked for their email automatically on ${new Date(conv.email_nudge_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}. ` : ""}
+            Follow up from sales@moissanite.co.za once the 24-hour window has closed.
+          </p>
+        </section>
 
         <section>
           <h3 className="text-xs uppercase tracking-wide text-muted mb-2">Handled by</h3>

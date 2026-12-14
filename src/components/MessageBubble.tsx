@@ -37,7 +37,8 @@ export default function MessageBubble({ m, me, time, onRetry, onDiscard }: {
   const url = useSignedUrl(m.media_path);
   const mime = m.media_mime ?? "";
   const pendingMedia = !m.media_path && ["image", "document", "audio", "voice", "video", "sticker"].includes(m.type);
-  const by = out && m.sent_by_email && m.sent_by_email !== me ? m.sent_by_email.split("@")[0] : null;
+  const by = !out || !m.sent_by_email || m.sent_by_email === me ? null
+    : m.sent_by_email === "auto" ? "Automatic" : m.sent_by_email.split("@")[0];
   const errText = m.status === "failed" ? errorText(m.error) : null;
 
   return (

@@ -1,6 +1,7 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { AUTO_SENDER } from "../email-nudge";
 
 // Agent stage 1: the agent writes a suggested reply. It never sends anything itself.
 
@@ -120,7 +121,7 @@ export async function createDraft(
   if (!process.env.ANTHROPIC_API_KEY) return { ok: false, skipped: true, reason: "ANTHROPIC_API_KEY is not set" };
 
   const { data: conv } = await db.from("wa_conversations")
-    .select("id, phone_number_id, wa_id, contact_name, notes, labels, source").eq("id", conversationId).single();
+    .select("id, phone_number_id, wa_id, contact_name, notes, labels, source, email").eq("id", conversationId).single();
   if (!conv) return { ok: false, error: "Conversation not found" };
 
   const [{ data: number }, { data: msgsDesc }, { data: stock }, { data: orders }, { data: members }] = await Promise.all([
@@ -146,7 +147,7 @@ export async function createDraft(
 
   const config = (number?.agent_config ?? {}) as AgentConfig;
   const trade = (conv.labels ?? []).some((l: string) => l.toLowerCase() === "trade");
-  const nameOf = (email: string | null) =>
+  const nameOf = (email: string | null) => email === AUTO_SENDER ? "automatic message" :
     (members ?? []).find((m) => m.email === email)?.display_name ?? (email ? email.split("@")[0] : "Us");
 
   const chat = msgs.map((m) => {
@@ -173,6 +174,7 @@ export async function createDraft(
   const user = `Contact: ${conv.contact_name ?? "unknown name"} (+${conv.wa_id})
 Labels: ${(conv.labels ?? []).join(", ") || "none"}
 Our notes on them: ${conv.notes?.trim() || "none"}
+Email address: ${conv.email ? `${conv.email} (saved, so we can follow up by email after WhatsApp's 24-hour window; if they just shared it, thank them briefly)` : "not shared yet"}
 How they found us: ${adContext(conv.source)}
 Website orders:
 ${ordersText}

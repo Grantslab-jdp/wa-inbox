@@ -5,6 +5,7 @@ import { pushToAll } from "../push";
 import { autoDraft } from "../agent/draft";
 import { classifyConversation } from "../agent/classify";
 import { isSpam } from "../labels";
+import { extractEmail } from "../email-nudge";
 
 // Minimal shapes of the Cloud API webhook payload we rely on.
 type WaContact = { wa_id: string; profile?: { name?: string } };
@@ -128,6 +129,17 @@ export async function processWebhook(db: SupabaseClient, payload: WaWebhookPaylo
         if (media) {
           try { await downloadMedia(db, phoneNumberId, m.id, media); }
           catch (e) { errors.push(`media ${m.id}: ${(e as Error).message}`); }
+        }
+        // An email address the customer shares is saved against their contact (newest wins),
+        // so we can follow up by email after the 24-hour window closes.
+        const email = m.type === "text" ? extractEmail(textOf(m)) : null;
+        if (email && msg) {
+          const at = new Date(Number(m.timestamp) * 1000).toISOString();
+          const { error: e3 } = await db.from("wa_conversations")
+            .update({ email, email_at: at })
+            .eq("id", msg.conversation_id)
+            .or(`email_at.is.null,email_at.lte."${at}"`);
+          if (e3) errors.push(`email ${m.id}: ${e3.message}`);
         }
         if (m.referral && msg) {
           // Only move forward: webhooks can arrive out of order, so keep the newest ad.

@@ -1,1 +1,6 @@
-{ "regions": ["dub1"] }
+{
+  "regions": ["dub1"],
+  "crons": [
+    { "path": "/api/cron/email-nudge", "schedule": "*/15 * * * *" }
+  ]
+}
