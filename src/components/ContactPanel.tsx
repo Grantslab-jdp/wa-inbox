@@ -15,6 +15,10 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
   const [notes, setNotes] = useState(conv.notes ?? "");
   const [email, setEmail] = useState(conv.email ?? "");
   const [emailSaved, setEmailSaved] = useState<"" | "saved" | "invalid">("");
+  // Only an edit by the person saves: an email the customer sends while this panel is open
+  // arrives through realtime and must show here, not be overwritten by the stale field.
+  const [emailTouched, setEmailTouched] = useState(false);
+  useEffect(() => { if (!emailTouched) setEmail(conv.email ?? ""); }, [conv.email, emailTouched]);
   const [custom, setCustom] = useState("");
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [saved, setSaved] = useState<"" | "saving" | "saved">("");
@@ -36,11 +40,13 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
   }
 
   async function saveEmail() {
+    if (!emailTouched) return;
     const v = email.trim().toLowerCase();
     if (v === (conv.email ?? "")) return;
     if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) { setEmailSaved("invalid"); return; }
     await patch({ email: v || null, email_at: v ? new Date().toISOString() : null });
     setEmail(v);
+    setEmailTouched(false);
     setEmailSaved("saved");
   }
 
@@ -71,7 +77,7 @@ export default function ContactPanel({ conv, members, me, onChange, onClose }: {
             <span className="text-xs text-muted">{emailSaved === "saved" ? "Saved" : emailSaved === "invalid" ? "That doesn't look like an email address" : ""}</span>
           </div>
           <div className="flex gap-2">
-            <input type="email" inputMode="email" value={email} onChange={(e) => { setEmail(e.target.value); setEmailSaved(""); }} onBlur={saveEmail}
+            <input type="email" inputMode="email" value={email} onChange={(e) => { setEmail(e.target.value); setEmailTouched(true); setEmailSaved(""); }} onBlur={saveEmail}
               placeholder="Saved here when they send it in the chat"
               className="flex-1 min-w-0 rounded-xl bg-bg border border-line px-3 py-2 text-sm outline-none focus:border-accent" />
             {conv.email && (
